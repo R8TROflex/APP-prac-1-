@@ -1,0 +1,113 @@
+import threading
+import time
+import tempfile
+import os
+
+# ==============================================================================
+# 1. SHARED STATE & LOCK (Prevents Race Conditions)
+# ==============================================================================
+order_logs = []                 # Shared list accessed by all threads
+total_bill = 0                  # Shared counter accessed by all threads
+state_lock = threading.Lock()   # Lock so only one thread modifies shared data at a time
+START_TIME = time.perf_counter()
+
+def log_event(station, message, amount=0):
+    """Safely updates shared logs and total bill using a Lock."""
+    elapsed = time.perf_counter() - START_TIME
+    with state_lock:  # Critical section: acquired and released automatically
+        global total_bill
+        total_bill += amount
+        entry = f"[{elapsed:5.2f}s] {station:<12} | {message}"
+        order_logs.append(entry)
+        print(entry)
+
+
+# ==============================================================================
+# 2. THREE DISTINCT CONCURRENT TASKS
+# ==============================================================================
+def grill_burgers(count=4):
+    """Task 1 (1.2s total): Simulates cooking multiple items step-by-step."""
+    log_event("Grill", f"Started grilling {count} burgers")
+    for i in range(1, count + 1):
+        time.sleep(0.3)  # Simulate cooking time
+    log_event("Grill", f"Finished {count} burgers ($40)", amount=40)
+
+
+def log_receipt(file_path, items=4):
+    """Task 2 (0.8s total): File I/O task writing order details to disk."""
+    log_event("Receipt", "Started printing receipt to file")
+    with open(file_path, "w") as f:
+        for i in range(1, items + 1):
+            f.write(f"Item #{i} - Verified\n")
+            time.sleep(0.2)  # Simulate disk I/O delay
+    log_event("Receipt", f"Finished writing {items} lines to receipt")
+
+
+def process_payment(method="Credit Card", delay=1.0):
+    """Task 3 (1.0s total): Network I/O task simulating payment gateway latency."""
+    log_event("Payment", f"Authorizing {method}...")
+    time.sleep(delay)  # Simulate network wait (releases the GIL)
+    log_event("Payment", f"{method} approved ($15 tip)", amount=15)
+
+
+# ==============================================================================
+# 3. EXECUTION MODES: SEQUENTIAL VS. THREADED
+# ==============================================================================
+def run_sequential(receipt_path):
+    t0 = time.perf_counter()
+    grill_burgers()
+    log_receipt(receipt_path)
+    process_payment()
+    return time.perf_counter() - t0
+
+
+def run_threaded(receipt_path):
+    t0 = time.perf_counter()
+
+    # Create Thread objects passing target, positional args, and keyword kwargs
+    threads = [
+        threading.Thread(target=grill_burgers, name="T-Grill"),
+        threading.Thread(target=log_receipt, args=(receipt_path,), name="T-Receipt"),
+        threading.Thread(
+            target=process_payment,
+            kwargs={"method": "Apple Pay", "delay": 1.0},
+            name="T-Payment",
+        ),
+    ]
+
+    # Start all threads concurrently (New -> Runnable -> Running)
+    for t in threads:
+        t.start()
+
+    # Main thread waits until every worker thread finishes
+    for t in threads:
+        t.join()
+
+    return time.perf_counter() - t0
+
+
+# ==============================================================================
+# 4. MAIN BENCHMARK COMPARISON
+# ==============================================================================
+if __name__ == "__main__":
+    temp_receipt = os.path.join(tempfile.gettempdir(), "restaurant_receipt.txt")
+
+    print("=== A) SEQUENTIAL EXECUTION (One after another) ===")
+    seq_time = run_sequential(temp_receipt)
+    print(f"Total Bill Recorded: ${total_bill}")
+
+    # Reset shared state and stopwatch before threaded run
+    order_logs.clear()
+    total_bill = 0
+    START_TIME = time.perf_counter()
+
+    print("\n=== B) THREADED EXECUTION (All tasks concurrently) ===")
+    thr_time = run_threaded(temp_receipt)
+    print(f"Total Bill Recorded: ${total_bill}")
+
+    # Performance summary
+    print("\n--- PERFORMANCE SUMMARY ---")
+    print(f"Sequential Time : {seq_time:.2f} s  (1.2s + 0.8s + 1.0s)")
+    print(f"Threaded Time   : {thr_time:.2f} s  (max of 1.2s, 0.8s, 1.0s)")
+    print(f"Speed-up        : {seq_time / thr_time:.1f}x faster")
+    print(f"Active threads  : {threading.active_count()} (MainThread only)")
