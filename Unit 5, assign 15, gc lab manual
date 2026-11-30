@@ -1,0 +1,47 @@
+import gc
+import sys
+import time
+import tracemalloc
+import weakref
+
+
+def header(title):
+    print(f"\n{'=' * 10} {title} {'=' * 10}")
+
+
+class Service:
+    """Represents a microservice instance to track creation and destruction."""
+
+    def __init__(self, name):
+        self.name = name
+        self.dependency = None
+
+    def __del__(self):
+        print(f"  [__del__] Service '{self.name}' cleaned up from memory")
+
+
+# 1. Reference Counting (Immediate Deallocation)
+def demo_reference_counting():
+    header("1. Reference Counting")
+    svc1 = Service("Auth-API")
+    print("Initial refcount (svc1 + getrefcount arg):", sys.getrefcount(svc1))
+
+    svc2 = svc1  # Create an alias pointing to the same object
+    print("After alias svc2 = svc1, refcount:", sys.getrefcount(svc1))
+
+    del svc1
+    print("After del svc1, refcount:", sys.getrefcount(svc2))
+
+    print("Deleting final reference svc2...")
+    del svc2  # Refcount drops to 0 -> __del__ fires immediately
+    print("Destroyed instantly without cyclic GC.")
+
+
+# 2. Reference Cycles & Manual Collection (gc.disable, gc.collect, gc.enable)
+def demo_cyclic_leak_and_manual_gc():
+    header("2. Reference Cycles & Manual gc.collect()")
+    gc.collect()  # Clear any prior garbage
+    gc.disable()  # Pause automatic cyclic collector
+    print("Automatic GC enabled?", gc.isenabled())
+
+    # Create a mutual dependency cycle:
