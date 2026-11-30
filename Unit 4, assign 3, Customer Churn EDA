@@ -1,0 +1,294 @@
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use("Agg")  # Render charts directly to image files without needing a GUI
+import matplotlib.pyplot as plt
+
+
+# ==============================================================================
+# 1. GENERATE A REALISTIC (SYNTHETIC) EMPLOYEE ATTRITION DATASET
+# ==============================================================================
+def generate_synthetic_hr_data(n=1000, seed=101):
+    """
+    Returns a deliberately messy DataFrame modeled on a corporate HR dataset.
+    Injects real-world data issues: missing values, inconsistent text formatting,
+    a numeric column stored as text with blank spaces, and exact duplicate rows.
+    """
+    rng = np.random.default_rng(seed)
+
+    departments = rng.choice(
+        ["Sales", "Engineering", "Human Resources", "Marketing"],
+        size=n,
+        p=[0.35, 0.40, 0.10, 0.15],
+    )
+    work_mode = rng.choice(
+        ["Remote", "Hybrid", "On-site"],
+        size=n,
+        p=[0.25, 0.45, 0.30],
+    )
+    overtime = rng.choice(["Yes", "No"], size=n, p=[0.30, 0.70])
+    gender = rng.choice(["Male", "Female"], size=n)
+    age = rng.integers(22, 61, size=n)
+    years_at_company = rng.integers(0, 21, size=n).astype(float)
+    job_satisfaction = rng.choice([1, 2, 3, 4], size=n, p=[0.15, 0.25, 0.35, 0.25])
+
+    monthly_income = np.round(rng.normal(6500, 2500, size=n).clip(2500, 15000), 2)
+    # Total compensation scales with tenure and monthly income, plus minor noise
+    total_compensation = np.round(
+        monthly_income * (years_at_company * 12) + rng.normal(0, 2000, size=n), 2
+    )
+    total_compensation = np.clip(total_compensation, 0, None)
+
+    # Attrition is NOT random: driven by overtime, low satisfaction, low tenure, & on-site work
+    attrition_score = (
+        (overtime == "Yes") * 0.35
+        + (years_at_company < 3) * 0.25
+        + (job_satisfaction <= 2) * 0.20
+        + (work_mode == "On-site") * 0.15
+        + rng.normal(0, 0.15, size=n)
+    )
+    attrition = np.where(attrition_score > 0.45, "Yes", "No")
+
+    df = pd.DataFrame({
+        "EmployeeID": [f"EMP-{20000 + i}" for i in range(n)],
+        "Gender": gender,
+        "Age": age,
+        "Department": departments,
+        "WorkMode": work_mode,
+        "OverTime": overtime,
+        "JobSatisfaction": job_satisfaction,
+        "YearsAtCompany": years_at_company,
+        "MonthlyIncome": monthly_income,
+        "TotalCompensation": total_compensation,
+        "Attrition": attrition,
+    })
+
+    # --- Deliberately introduce realistic messiness ---
+
+    # 1. Missing values (NaN) in select columns
+    for col, frac in [("TotalCompensation", 0.03), ("YearsAtCompany", 0.02), ("WorkMode", 0.015)]:
+        missing_idx = rng.choice(df.index, size=int(n * frac), replace=False)
+        df.loc[missing_idx, col] = np.nan
+
+    # 2. Inconsistent capitalization and trailing spaces in text columns
+    messy_idx = rng.choice(df.index, size=int(n * 0.08), replace=False)
+    df.loc[messy_idx, "OverTime"] = df.loc[messy_idx, "OverTime"].str.lower() + " "
+
+    # 3. TotalCompensation stored as text with stray blank strings (forces 'object' dtype)
+    blank_idx = rng.choice(df.index, size=int(n * 0.01), replace=False)
+    df["TotalCompensation"] = df["TotalCompensation"].astype(object)
+    df.loc[blank_idx, "TotalCompensation"] = "   "
+
+    # 4. Exact duplicate rows
+    dup_rows = df.sample(n=18, random_state=seed)
+    df = pd.concat([df, dup_rows], ignore_index=True)
+
+    return df
+
+
+# ==============================================================================
+# 2. EXPLORE THE RAW DATA
+# ==============================================================================
+def explore_raw_data(df):
+    """Inspects structure, data types, missing values, duplicates, and summary stats."""
+    print("=" * 60)
+    print("STEP 1: INITIAL EXPLORATION")
+    print("=" * 60)
+    print(f"Shape (rows, columns): {df.shape}")
+    print(f"\nColumn data types:\n{df.dtypes}")
+
+    missing = df.isnull().sum()
+    print(f"\nMissing values per column:\n{missing[missing > 0]}")
+    print(f"\nDuplicate rows: {df.duplicated().sum()}")
+    print(f"\nNumeric summary:\n{df.select_dtypes(include=np.number).describe().round(2)}")
+
+
+# ==============================================================================
+# 3. CLEAN THE DATA
+# ==============================================================================
+def clean_data(df):
+    """
+    Fixes data types, standardizes text formatting, removes exact duplicates,
+    and imputes missing values sensibly without mutating the original DataFrame.
+    """
+    clean = df.copy()
+
+    # 1. Fix wrong data type: blank strings -> NaN, then convert to float
+    clean["TotalCompensation"] = pd.to_numeric(clean["TotalCompensation"], errors="coerce")
+
+    # 2. Standardize text columns: trim whitespace everywhere (replace 'nan' strings back to NaN)
+    text_cols = clean.select_dtypes(include=["object", "string"]).columns.drop("EmployeeID")
+    for col in text_cols:
+        clean[col] = clean[col].where(clean[col].isna(), clean[col].astype(str).str.strip())
+
+    # Standardize Yes/No columns specifically (case-insensitive)
+    yes_no_cols = ["OverTime", "Attrition"]
+    for col in yes_no_cols:
+        clean[col] = clean[col].str.lower().map({"yes": "Yes", "no": "No"})
+
+    # 3. Remove exact duplicate rows
+    before = len(clean)
+    clean = clean.drop_duplicates()
+    removed = before - len(clean)
+
+    # 4. Handle missing values sensibly
+    # Fill numeric tenure with median (resistant to outliers)
+    clean["YearsAtCompany"] = clean["YearsAtCompany"].fillna(clean["YearsAtCompany"].median())
+    # Derive missing TotalCompensation from MonthlyIncome * YearsAtCompany * 12
+    clean["TotalCompensation"] = clean["TotalCompensation"].fillna(
+        clean["MonthlyIncome"] * clean["YearsAtCompany"] * 12
+    )
+    # Fill missing categorical WorkMode with default/most common mode
+    clean["WorkMode"] = clean["WorkMode"].fillna("Hybrid")
+
+    # Reset index so row numbers are contiguous
+    clean = clean.reset_index(drop=True)
+
+    print("\n" + "=" * 60)
+    print("STEP 2: DATA CLEANING SUMMARY")
+    print("=" * 60)
+    print(f"Duplicate rows removed   : {removed}")
+    print(f"Rows before cleaning     : {before}")
+    print(f"Rows after cleaning      : {len(clean)}")
+    print(f"Remaining missing values : {clean.isnull().sum().sum()}")
+
+    return clean
+
+
+# ==============================================================================
+# 4. ANALYZE PATTERNS BEHIND ATTRITION
+# ==============================================================================
+def analyze_attrition_patterns(df):
+    """Uncovers significant patterns using grouping, comparison, and rates."""
+    print("\n" + "=" * 60)
+    print("STEP 3: ATTRITION PATTERN ANALYSIS")
+    print("=" * 60)
+
+    overall_rate = (df["Attrition"] == "Yes").mean() * 100
+    print(f"Overall attrition rate: {overall_rate:.1f}%\n")
+
+    print("Attrition rate (%) by OverTime status:")
+    print(
+        df.groupby("OverTime")["Attrition"]
+        .apply(lambda s: (s == "Yes").mean() * 100)
+        .round(1)
+        .sort_values(ascending=False)
+    )
+
+    print("\nAttrition rate (%) by Work Mode:")
+    print(
+        df.groupby("WorkMode")["Attrition"]
+        .apply(lambda s: (s == "Yes").mean() * 100)
+        .round(1)
+        .sort_values(ascending=False)
+    )
+
+    print("\nAverage Years at Company: Left (Yes) vs. Stayed (No):")
+    print(df.groupby("Attrition")["YearsAtCompany"].mean().round(1))
+
+    print("\nAverage Monthly Income ($): Left (Yes) vs. Stayed (No):")
+    print(df.groupby("Attrition")["MonthlyIncome"].mean().round(2))
+
+
+# ==============================================================================
+# 5. VISUALIZE THE FINDINGS
+# ==============================================================================
+def create_visualizations(df, output_dir="."):
+    """Generates and saves four diagnostic charts matching the EDA findings."""
+    plt.rcParams.update({"font.size": 11})
+
+    # Chart 1: Overall Attrition Distribution (Bar Chart of Counts)
+    fig, ax = plt.subplots(figsize=(5, 4))
+    counts = df["Attrition"].value_counts().reindex(["No", "Yes"])
+    ax.bar(counts.index, counts.values, color=["#0F766E", "#F97316"])
+    ax.set_title("Overall Employee Attrition Distribution")
+    ax.set_ylabel("Number of Employees")
+    ax.set_ylim(0, counts.max() * 1.15)
+    for i, v in enumerate(counts.values):
+        ax.text(i, v + 10, str(v), ha="center", fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(f"{output_dir}/chart_attrition_distribution.png", dpi=150)
+    plt.close(fig)
+
+    # Chart 2: Attrition Rate by OverTime Status (Bar Chart of Rates %)
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    rates = (
+        df.groupby("OverTime")["Attrition"]
+        .apply(lambda s: (s == "Yes").mean() * 100)
+        .reindex(["Yes", "No"])
+    )
+    ax.bar(rates.index, rates.values, color="#0F766E")
+    ax.set_title("Attrition Rate by OverTime Status")
+    ax.set_xlabel("Works OverTime")
+    ax.set_ylabel("Attrition Rate (%)")
+    ax.set_ylim(0, rates.max() * 1.18)
+    for i, v in enumerate(rates.values):
+        ax.text(i, v + 1.5, f"{v:.1f}%", ha="center", fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(f"{output_dir}/chart_attrition_by_overtime.png", dpi=150)
+    plt.close(fig)
+
+    # Chart 3: Tenure Distribution by Attrition Status (Overlapping Histogram)
+    fig, ax = plt.subplots(figsize=(6, 4))
+    for label, color in [("No", "#0F766E"), ("Yes", "#F97316")]:
+        subset = df[df["Attrition"] == label]["YearsAtCompany"]
+        ax.hist(subset, bins=15, alpha=0.6, label=f"Attrition = {label}", color=color)
+    ax.set_title("Tenure Distribution by Attrition Status")
+    ax.set_xlabel("Years at Company")
+    ax.set_ylabel("Number of Employees")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(f"{output_dir}/chart_tenure_by_attrition.png", dpi=150)
+    plt.close(fig)
+
+    # Chart 4: Correlation Heatmap of Numeric Features
+    fig, ax = plt.subplots(figsize=(5.5, 4.8))
+    numeric_cols = ["Age", "JobSatisfaction", "YearsAtCompany", "MonthlyIncome", "TotalCompensation"]
+    corr = df[numeric_cols].corr()
+    im = ax.imshow(corr, cmap="RdYlGn", vmin=-1, vmax=1)
+    ax.set_xticks(range(len(corr.columns)))
+    ax.set_yticks(range(len(corr.columns)))
+    ax.set_xticklabels(corr.columns, rotation=45, ha="right")
+    ax.set_yticklabels(corr.columns)
+    for i in range(len(corr)):
+        for j in range(len(corr)):
+            ax.text(j, i, f"{corr.iloc[i, j]:.2f}", ha="center", va="center", fontsize=8.5)
+    ax.set_title("Correlation Between Numeric Features")
+    fig.colorbar(im, ax=ax, shrink=0.8)
+    fig.tight_layout()
+    fig.savefig(f"{output_dir}/chart_hr_correlation_heatmap.png", dpi=150)
+    plt.close(fig)
+
+    print("\n" + "=" * 60)
+    print("STEP 4: VISUALIZATIONS SAVED")
+    print("=" * 60)
+    print("  - chart_attrition_distribution.png")
+    print("  - chart_attrition_by_overtime.png")
+    print("  - chart_tenure_by_attrition.png")
+    print("  - chart_hr_correlation_heatmap.png")
+
+
+# ==============================================================================
+# 6. DRIVER CODE (FULL EDA PIPELINE)
+# ==============================================================================
+if __name__ == "__main__":
+    # Step 0: Generate and save raw dataset
+    raw_df = generate_synthetic_hr_data(n=1000)
+    raw_df.to_csv("employee_attrition_raw.csv", index=False)
+    print(f"Raw dataset saved: employee_attrition_raw.csv ({raw_df.shape[0]} rows)\n")
+
+    # Step 1: Explore raw data before modifying anything
+    explore_raw_data(raw_df)
+
+    # Step 2: Clean data and save cleaned CSV
+    clean_df = clean_data(raw_df)
+    clean_df.to_csv("employee_attrition_cleaned.csv", index=False)
+    print(f"\nCleaned dataset saved: employee_attrition_cleaned.csv ({clean_df.shape[0]} rows)")
+
+    # Step 3: Analyze patterns
+    analyze_attrition_patterns(clean_df)
+
+    # Step 4: Generate and save charts
+    create_visualizations(clean_df)
+
+    print("\nEDA complete. The cleaned dataset is ready for predictive modeling.")
