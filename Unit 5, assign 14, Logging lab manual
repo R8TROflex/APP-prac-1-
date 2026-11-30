@@ -1,0 +1,280 @@
+"""
+Hospital System Logging Demo
+Demonstrates all concepts from the lab manual:
+1. Five log levels & dynamic thresholds
+2. Custom Formatters (time, logger name, level, function, line number)
+3. Multiple Handlers (Console vs. File with different thresholds)
+4. RotatingFileHandler (automatic log rotation by file size)
+5. Logger Hierarchy (parent -> child inheritance)
+6. Exception Logging with full tracebacks (logger.exception)
+7. Custom Filters (blocking sensitive data)
+8. Lazy formatting (%s/%d/%.2f) and extra={...} context fields
+9. Dictionary Configuration (logging.config.dictConfig)
+"""
+
+import logging
+import logging.config
+import logging.handlers
+import os
+import tempfile
+
+# Create a temporary directory to store generated log files
+LOG_DIR = tempfile.mkdtemp(prefix="hospital_logs_")
+
+
+def header(title):
+    print(f"\n{'=' * 10} {title} {'=' * 10}")
+
+
+# ---------------------------------------------------------
+# 1. THE FIVE LOG LEVELS & THRESHOLDS
+# ---------------------------------------------------------
+def demo_levels():
+    header("1. Five Levels & Threshold Filtering")
+    log = logging.getLogger("vitals")
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter("%(levelname)-8s | %(message)s"))
+    log.addHandler(console)
+
+    log.debug("Sensor calibration value: 0.002")
+    log.info("Heart rate monitor connected")
+    log.warning("Battery level at 15%")
+    log.error("Lost connection to pulse oximeter")
+    log.critical("Life-support power failure!")
+
+    print("--- Raising threshold to ERROR (hides DEBUG, INFO, WARNING) ---")
+    log.setLevel(logging.ERROR)
+    log.info("This INFO message is hidden")
+    log.warning("This WARNING message is hidden")
+    log.error("This ERROR message still appears")
+
+
+# ---------------------------------------------------------
+# 2. FORMATTERS
+# ---------------------------------------------------------
+def demo_formatters():
+    header("2. Custom Formatter (Time, Logger, Level, Func, Line)")
+    log = logging.getLogger("audit")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+    console = logging.StreamHandler()
+    formatter = logging.Formatter(
+        "%(asctime)s | %(name)s | %(levelname)s | %(funcName)s:%(lineno)d | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    console.setFormatter(formatter)
+    log.addHandler(console)
+
+    log.info("Patient record accessed by Dr. Sharma")
+
+
+# ---------------------------------------------------------
+# 3. MULTIPLE HANDLERS (Console + File)
+# ---------------------------------------------------------
+def demo_multiple_handlers():
+    header("3. Multiple Handlers: Console (INFO+) & File (ERROR+)")
+    log_path = os.path.join(LOG_DIR, "incidents.log")
+
+    log = logging.getLogger("emergency")
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+
+    # Console shows INFO and above
+    console_h = logging.StreamHandler()
+    console_h.setLevel(logging.INFO)
+    console_h.setFormatter(logging.Formatter("[SCREEN] %(levelname)s: %(message)s"))
+
+    # File records only ERROR and CRITICAL
+    file_h = logging.FileHandler(log_path)
+    file_h.setLevel(logging.ERROR)
+    file_h.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+
+    log.addHandler(console_h)
+    log.addHandler(file_h)
+
+    log.debug("Checking ambulance GPS signal (ignored by both)")
+    log.info("Ambulance dispatched (screen only)")
+    log.warning("Heavy traffic on route (screen only)")
+    log.error("Defibrillator self-test failed (screen AND file)")
+    log.critical("ER capacity full (screen AND file)")
+
+    file_h.flush()
+    print("\n--- Reading back incidents.log (ERROR+ only) ---")
+    with open(log_path, "r") as f:
+        for line in f:
+            print("FILE:", line.strip())
+
+
+# ---------------------------------------------------------
+# 4. ROTATING FILE HANDLER
+# ---------------------------------------------------------
+def demo_rotating_file():
+    header("4. RotatingFileHandler (Max 250 bytes, 3 backups)")
+    log_path = os.path.join(LOG_DIR, "lab_machine.log")
+
+    log = logging.getLogger("lab_device")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+    # Rotate when file exceeds 250 bytes; keep up to 3 old backup files
+    rot_h = logging.handlers.RotatingFileHandler(
+        log_path, maxBytes=250, backupCount=3
+    )
+    rot_h.setFormatter(logging.Formatter("%(asctime)s - %(message)s"))
+    log.addHandler(rot_h)
+
+    for sample_id in range(1, 16):
+        log.info("Processed blood sample batch #%02d", sample_id)
+
+    rot_h.close()
+    created_files = sorted(
+        f for f in os.listdir(LOG_DIR) if f.startswith("lab_machine")
+    )
+    print("Rotated files on disk:", created_files)
+
+
+# ---------------------------------------------------------
+# 5. LOGGER HIERARCHY (Parent -> Child Inheritance)
+# ---------------------------------------------------------
+def demo_hierarchy():
+    header("5. Logger Hierarchy (hospital -> hospital.pharmacy, hospital.billing)")
+    # Configure parent logger once
+    parent_log = logging.getLogger("hospital")
+    parent_log.setLevel(logging.INFO)
+    parent_log.propagate = False
+
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter("<%(name)s> %(levelname)s: %(message)s"))
+    parent_log.addHandler(console)
+
+    # Child loggers automatically inherit parent's level and handler
+    pharmacy_log = logging.getLogger("hospital.pharmacy")
+    billing_log = logging.getLogger("hospital.billing")
+
+    pharmacy_log.info("Dispensed Amoxicillin 500mg")
+    billing_log.warning("Insurance claim pending verification")
+    billing_log.debug("Hidden because parent 'hospital' level is INFO")
+
+
+# ---------------------------------------------------------
+# 6. EXCEPTION LOGGING (Full Traceback)
+# ---------------------------------------------------------
+def demo_exceptions():
+    header("6. Exception Logging with logger.exception()")
+    log = logging.getLogger("dosage_calc")
+    log.propagate = False
+
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter("%(levelname)s | %(message)s"))
+    log.addHandler(console)
+
+    try:
+        total_mg = 500
+        doses = 0
+        mg_per_dose = total_mg / doses
+    except ZeroDivisionError:
+        # Automatically logs at ERROR level and attaches the full stack trace
+        log.exception("Failed to calculate patient dosage")
+
+
+# ---------------------------------------------------------
+# 7. CUSTOM FILTERS
+# ---------------------------------------------------------
+class RedactSensitiveFilter(logging.Filter):
+    """Blocks any log entry containing 'aadhaar' or 'ssn'."""
+
+    def filter(self, record):
+        msg = record.getMessage().lower()
+        return "aadhaar" not in msg and "ssn" not in msg
+
+
+def demo_filters():
+    header("7. Custom Filter (Blocks sensitive ID numbers)")
+    log = logging.getLogger("registration")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    console.addFilter(RedactSensitiveFilter())
+    log.addHandler(console)
+
+    log.info("New outpatient registered: Ananya Verma")
+    log.info("Patient Aadhaar number: 1234-5678-9012")  # Blocked by filter
+    log.info("Assigned to Outpatient Room 4")
+
+
+# ---------------------------------------------------------
+# 8. LAZY FORMATTING & EXTRA FIELDS
+# ---------------------------------------------------------
+def demo_lazy_and_extra():
+    header("8. Lazy Formatting (%s, %d, %.2f) & extra={...}")
+    log = logging.getLogger("billing")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+    console = logging.StreamHandler()
+    console.setFormatter(
+        logging.Formatter("%(levelname)s [Ward:%(ward)s] %(message)s")
+    )
+    log.addHandler(console)
+
+    # Pass variables as arguments rather than f-strings for lazy evaluation
+    log.info(
+        "Invoice #%d generated for %s | Amount: Rs.%.2f",
+        1045,
+        "Rohan Mehta",
+        4250.75,
+        extra={"ward": "ICU-2"},
+    )
+
+
+# ---------------------------------------------------------
+# 9. DICTIONARY CONFIGURATION (dictConfig)
+# ---------------------------------------------------------
+def demo_dict_config():
+    header("9. Configuration via dictConfig")
+    config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {
+            "clean": {
+                "format": "[%(levelname)s] %(name)s -> %(message)s"
+            }
+        },
+        "handlers": {
+            "screen": {
+                "class": "logging.StreamHandler",
+                "formatter": "clean",
+                "level": "INFO",
+            }
+        },
+        "loggers": {
+            "hospital_system": {
+                "handlers": ["screen"],
+                "level": "INFO",
+                "propagate": False,
+            }
+        },
+    }
+
+    logging.config.dictConfig(config)
+    sys_log = logging.getLogger("hospital_system")
+    sys_log.info("All hospital modules initialized via dictConfig")
+
+
+if __name__ == "__main__":
+    demo_levels()
+    demo_formatters()
+    demo_multiple_handlers()
+    demo_rotating_file()
+    demo_hierarchy()
+    demo_exceptions()
+    demo_filters()
+    demo_lazy_and_extra()
+    demo_dict_config()
+    print(f"\nAll temporary log files saved in: {LOG_DIR}")
